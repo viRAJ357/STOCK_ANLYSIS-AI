@@ -1,0 +1,1 @@
+{"framework":null,"buildCommand":"mkdir -p public && if [ -f ../stock_model.pkl ]; then cp ../stock_model.pkl api/stock_model.pkl; fi","outputDirectory":"public","rewrites":[{"source":"/","destination":"/api/index"}],"functions":{"api/index.py":{"maxDuration":60,"includeFiles":"api/stock_model.pkl"}}}
