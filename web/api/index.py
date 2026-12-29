@@ -4,10 +4,35 @@ from pathlib import Path
 import json, re, io
 import numpy as np
 import pandas as pd
-from sklearn.ensemble import RandomForestClassifier
-import joblib
 
 FEATURES = ['Open','High','Low','Close','Volume','SMA_10','SMA_50','RSI','Return']
+def forest_score(x,y,sample):
+    # Bootstrap ensemble of randomized CART trees; depth and leaf size constrain overfitting.
+    rng = np.random.default_rng(42)
+    def tree(a,b,depth):
+        p = float(b.mean())
+        if depth >= 5 or len(b) < 12 or p in (0.0,1.0):
+            return p
+        best = None
+        best_gain = 0.0
+        for f in rng.choice(a.shape[1],size=3,replace=False):
+            for cut in np.unique(np.quantile(a[:,f],[.2,.4,.6,.8])):
+                mask = a[:,f] <= cut
+                n = int(mask.sum())
+                if n < 5 or len(b)-n < 5: continue
+                pl = float(b[mask].mean()); pr = float(b[~mask].mean())
+                gain = p*(1-p) - (n*pl*(1-pl)+(len(b)-n)*pr*(1-pr))/len(b)
+                if gain > best_gain:
+                    best_gain = gain; best = f,cut,mask
+        if best is None: return p
+        f,cut,mask = best
+        return tree(a[mask],b[mask],depth+1) if sample[f] <= cut else tree(a[~mask],b[~mask],depth+1)
+    scores=[]
+    for _ in range(60):
+        ix=rng.integers(0,len(y),size=len(y))
+        scores.append(tree(x[ix],y[ix],0))
+    return float(np.mean(scores))
+
 def analyze(df, symbol, source, currency='quote units'):
     df = df.copy()
     if not all(c in df.columns for c in FEATURES[:5]):
@@ -28,28 +53,13 @@ def analyze(df, symbol, source, currency='quote units'):
     valid = x.dropna()
     if len(valid) < 50 or valid.index[-1] != df.index[-1]:
         raise ValueError('Insufficient usable indicators.')
-    model = None
-    model_label = 'Ticker-specific random forest'
-    for path in (Path(__file__).parent/'stock_model.pkl',Path(__file__).parents[2]/'stock_model.pkl'):
-        if path.is_file():
-            try:
-                candidate = joblib.load(path)
-                if list(getattr(candidate,'feature_names_in_',FEATURES)) == FEATURES and list(candidate.classes_) == [0,1]:
-                    candidate.predict_proba(valid.iloc[[-1]])
-                    model = candidate
-                    model_label = 'Original project random forest'
-                    break
-            except Exception:
-                continue
-    if model is None:
-        future = df.Close.shift(-1)
-        train = valid.loc[valid.index.intersection(future.dropna().index)]
-        y = (future.loc[train.index] > df.Close.loc[train.index]).astype(int)
-        if y.nunique() < 2:
-            raise ValueError('Both rising and non-rising sessions are required to fit the model.')
-        model = RandomForestClassifier(n_estimators=100,max_depth=5,random_state=42,n_jobs=1)
-        model.fit(train,y)
-    prob = float(model.predict_proba(valid.iloc[[-1]])[0,list(model.classes_).index(1)])
+    future = df.Close.shift(-1)
+    train = valid.loc[valid.index.intersection(future.dropna().index)]
+    y = (future.loc[train.index] > df.Close.loc[train.index]).astype(int)
+    if y.nunique() < 2:
+        raise ValueError('Both rising and non-rising sessions are required to fit the model.')
+    prob = forest_score(train.to_numpy(dtype=float),y.to_numpy(dtype=float),valid.iloc[-1].to_numpy(dtype=float))
+    model_label = 'Ticker-specific lightweight random forest'
     v = valid.iloc[-1]
     series = df.Close.iloc[-180:]
     return dict(symbol=symbol,source=source,currency=currency,date=str(df.index[-1])[:10],observations=len(df),price=float(v.Close),change=float(v.Return*100),sma10=float(v.SMA_10),sma50=float(v.SMA_50),rsi=float(v.RSI),up=prob,model=model_label,history=[dict(date=str(k)[:10],close=float(p)) for k,p in series.items()])
